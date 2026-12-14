@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//// Assemble QBE modules from data, aggregate types, and functions.
+//// https://c9x.me/compile/doc/il.html
+module cube
+
+import pooka/int
+import pooka/list
+import pooka/string
+
+class Value(text: String)
+
+class Instruction(text: String)
+
+class Statement(text: String)
+
+class Terminator(text: String)
+
+class Definition(text: String)
+
+enum Base {
+  W
+  L
+  S
+  D
+}
+
+class Abi(text: String)
+
+abi(base: Base) -> Abi {
+  Abi(_base(base))
+}
+
+signed_byte() -> Abi {
+  Abi("sb")
+}
+
+unsigned_byte() -> Abi {
+  Abi("ub")
+}
+
+signed_halfword() -> Abi {
+  Abi("sh")
+}
+
+unsigned_halfword() -> Abi {
+  Abi("uh")
+}
+
+aggregate(name: String) -> Abi {
+  Abi(":" + name)
+}
+
+_base(base: Base) -> String {
+  match base {
+    Base.W -> "w"
+    Base.L -> "l"
+    Base.S -> "s"
+    Base.D -> "d"
+  }
+}
+
+integer(value: Int) -> Value {
+  Value(int.to_string(value))
+}
+
+single(decimal: String) -> Value {
+  Value("s_" + decimal)
+}
+
+double(decimal: String) -> Value {
+  Value("d_" + decimal)
+}
+
+temporary(name: String) -> Value {
+  Value("%" + name)
+}
+
+global(name: String) -> Value {
+  Value("$" + name)
+}
+
+thread_local(name: String) -> Value {
+  Value("thread $" + name)
+}
+
+external_global(name: String) -> Value {
+  Value("extern $" + name)
+}
+
+external_thread_local(name: String) -> Value {
+  Value("extern thread $" + name)
+}
+
+/// Most instructions use the same comma-separated operand form.
+/// QBE checks the operand count, operand widths, and SSA invariants.
+instruction(opcode: Opcode, operands: List(Value)) -> Instruction {
+  Instruction(_words([_opcode(opcode), _comma(list.map(operands, fn(value) {
+    value.text
+  }))]))
+}
+
+/// QBE uses a separate environment argument and a marker before varargs.
+class Argument(abi: Abi, value: Value)
+
+class Arguments(
+  environment: Option(Value),
+  fixed: List(Argument),
+  variadic: Option(List(Argument))
+)
+
+_arguments(arguments: Arguments) -> String {
+  let env = match arguments.environment {
+    None -> []
+    Some(value) -> ["env " + value.text]
+  }
+  let rest = match arguments.variadic {
+    None -> []
+    Some(values) -> ["...", ..list.map(values, _argument)]
+  }
+  _comma(
+    list.concat(env, list.concat(list.map(arguments.fixed, _argument), rest))
+  )
+}
+
+_argument(value: Argument) -> String {
+  value.abi.text + " " + value.value.text
+}
+
+/// Render a direct or indirect call. Use `Some([])` for a variadic call
+/// without extra arguments so the ABI marker is still present.
+call(target: Value, arguments: Arguments) -> Instruction {
+  Instruction("call " + target.text + "(" + _arguments(arguments) + ")")
+}
+
+class Incoming(block: String, value: Value)
+
+phi(incoming: List(Incoming)) -> Instruction {
+  Instruction("phi " + _comma(list.map(incoming, fn(edge) {
+    "@" + edge.block + " " + edge.value.text
+  })))
+}
+
+assign(name: String, result: Base, value: Instruction) -> Statement {
+  assign_abi(name, abi(result), value)
+}
+
+/// Use an ABI type for call results, including aggregates and sub-word returns.
+assign_abi(name: String, result: Abi, value: Instruction) -> Statement {
+  Statement("%" + name + " =" + result.text + " " + value.text)
+}
+
+effect(value: Instruction) -> Statement {
+  Statement(value.text)
+}
+
+return_value(value: Value) -> Terminator {
+  Terminator("ret " + value.text)
+}
+
+return_void() -> Terminator {
+  Terminator("ret")
+}
+
+halt() -> Terminator {
+  Terminator("hlt")
+}
+
+/// Let QBE insert the jump to the next block in source order.
+fallthrough() -> Terminator {
+  Terminator("")
+}
+
+jump(label: String) -> Terminator {
+  Terminator("jmp @" + label)
+}
+
+branch(value: Value, yes: String, no: String) -> Terminator {
+  Terminator("jnz " + value.text + ", @" + yes + ", @" + no)
+}
+
+class Block(label: String, statements: List(Statement), terminator: Terminator)
+
+_block(block: Block) -> String {
+  "@" + block.label + "\n" + string.join(
+    list.map(block.statements, fn(statement) {
+      "  " + statement.text + "\n"
+    }),
+    ""
+  ) + _indent_terminator(block.terminator)
+}
+
+_indent_terminator(terminator: Terminator) -> String {
+  match terminator.text {
+    "" -> ""
+    text -> "  " + text
+  }
+}
+
+class Linkage(text: String)
+
+exported() -> Linkage {
+  Linkage("export")
+}
+
+thread() -> Linkage {
+  Linkage("thread")
+}
+
+section(name: String, flags: Option(String)) -> Linkage {
+  Linkage(_words(["section", _quoted(name), _option(flags, _quoted)]))
+}
+
+/// A named ABI parameter and its local temporary.
+class Parameter(abi: Abi, name: String)
+
+/// The optional environment temporary comes first. The variadic marker comes last.
+class Parameters(
+  environment: Option(String),
+  fixed: List(Parameter),
+  variadic: Bool
+)
+
+_parameters(parameters: Parameters) -> String {
+  let env = match parameters.environment {
+    None -> []
+    Some(name) -> ["env %" + name]
+  }
+  let fixed = list.map(parameters.fixed, fn(parameter) {
+    parameter.abi.text + " %" + parameter.name
+  })
+  let marker = match parameters.variadic {
+    True -> ["..."]
+    False -> []
+  }
+  _comma(list.concat(env, list.concat(fixed, marker)))
+}
+
+/// A function definition, including the ABI of the caller-visible signature.
+function(
+  name: String,
+  linkage: List(Linkage),
+  parameters: Parameters,
+  result: Option(Abi),
+  blocks: List(Block)
+) -> Definition {
+  let header = _words(
+    [
+      _linkage(linkage),
+      "function",
+      _option(result, fn(value) { value.text }),
+      "$" + name
+    ]
+  )
+  Definition(
+    header + "(" + _parameters(parameters) + ") {\n" + string.join(
+      list.map(blocks, _block),
+      "\n"
+    ) + "\n}"
+  )
+}
+
+class Field(type_name: Abi, count: Option(Int))
+
+byte() -> Abi {
+  Abi("b")
+}
+
+halfword() -> Abi {
+  Abi("h")
+}
+
+_fields(fields: List(Field)) -> String {
+  "{ " + _comma(list.map(fields, fn(field) {
+    _words([field.type_name.text, _option(field.count, int.to_string)])
+  })) + " }"
+}
+
+aggregate_type(name: String, alignment: Option(Int), fields: List(Field)) -> Definition {
+  _type_definition(name, alignment, _fields(fields))
+}
+
+union_type(name: String, alignment: Option(Int), members: List(List(Field))) -> Definition {
+  _type_definition(
+    name,
+    alignment,
+    "{ " + string.join(list.map(members, _fields), " ") + " }"
+  )
+}
+
+opaque_type(name: String, alignment: Int, bytes: Int) -> Definition {
+  _type_definition(name, Some(alignment), "{ " + int.to_string(bytes) + " }")
+}
+
+_type_definition(name: String, alignment: Option(Int), body: String) -> Definition {
+  Definition(_words(["type :" + name + " =", _alignment(alignment), body]))
+}
+
+class DataItem(text: String)
+
+class DataField(text: String)
+
+data_constant(value: Value) -> DataItem {
+  DataItem(value.text)
+}
+
+data_string(value: String) -> DataItem {
+  DataItem(_quoted(value))
+}
+
+data_address(name: String, offset: Int) -> DataItem {
+  DataItem("$" + name + " + " + int.to_string(offset))
+}
+
+data_items(type_name: Abi, items: List(DataItem)) -> DataField {
+  DataField(_words([type_name.text, _words(list.map(items, fn(item) {
+    item.text
+  }))]))
+}
+
+zeroes(bytes: Int) -> DataField {
+  DataField("z " + int.to_string(bytes))
+}
+
+data(
+  name: String,
+  linkage: List(Linkage),
+  alignment: Option(Int),
+  fields: List(DataField)
+) -> Definition {
+  Definition(
+    _words(
+      [
+        _linkage(linkage),
+        "data $" + name + " =",
+        _alignment(alignment),
+        "{ " + _comma(list.map(fields, fn(field) { field.text })) + " }"
+      ]
+    )
+  )
+}
+
+/// Definitions stay in caller order so aggregate types can precede their uses.
+render(definitions: List(Definition)) -> String {
+  string.join(
+    list.map(definitions, fn(definition) { definition.text + "\n" }),
+    "\n"
+  )
+}
+
+_alignment(value: Option(Int)) -> String {
+  _option(value, fn(bytes) { "align " + int.to_string(bytes) })
+}
+
+_linkage(linkage: List(Linkage)) -> String {
+  _words(list.map(linkage, fn(item) { item.text }))
+}
+
+_quoted(value: String) -> String {
+  let escaped = value
+  |> string.replace("\\", "\\\\")
+  |> string.replace("\"", "\\\"")
+  |> string.replace("\n", "\\n")
+  |> string.replace("\r", "\\r")
+  |> string.replace("\t", "\\t")
+  "\"" + escaped + "\""
+}
+
+_option(value: Option(a), show: fn(a) -> String) -> String {
+  match value {
+    None -> ""
+    Some(value) -> show(value)
+  }
+}
+
+_words(words: List(String)) -> String {
+  string.join(list.filter(words, fn(word) { word != "" }), " ")
+}
+
+_comma(words: List(String)) -> String {
+  string.join(words, ", ")
+}
+
+/// Opcodes with ordinary comma-separated operand syntax.
+enum Opcode {
+  Add
+  And
+  Div
+  Mul
+  Neg
+  Or
+  Rem
+  Sar
+  Shl
+  Shr
+  Sub
+  Udiv
+  Urem
+  Xor
+  Alloc16
+  Alloc4
+  Alloc8
+  Blit
+  Loadd
+  Loadl
+  Loads
+  Loadsb
+  Loadsh
+  Loadsw
+  Loadub
+  Loaduh
+  Loaduw
+  Loadw
+  Storeb
+  Stored
+  Storeh
+  Storel
+  Stores
+  Storew
+  Ceqd
+  Ceql
+  Ceqs
+  Ceqw
+  Cged
+  Cges
+  Cgtd
+  Cgts
+  Cled
+  Cles
+  Cltd
+  Clts
+  Cned
+  Cnel
+  Cnes
+  Cnew
+  Cod
+  Cos
+  Csgel
+  Csgew
+  Csgtl
+  Csgtw
+  Cslel
+  Cslew
+  Csltl
+  Csltw
+  Cugel
+  Cugew
+  Cugtl
+  Cugtw
+  Culel
+  Culew
+  Cultl
+  Cultw
+  Cuod
+  Cuos
+  Dtosi
+  Dtoui
+  Exts
+  Extsb
+  Extsh
+  Extsw
+  Extub
+  Extuh
+  Extuw
+  Sltof
+  Ultof
+  Stosi
+  Stoui
+  Swtof
+  Uwtof
+  Truncd
+  Cast
+  Copy
+  Vastart
+  Vaarg
+}
+
+_opcode(op: Opcode) -> String {
+  match op {
+    Opcode.Add -> "add"
+    Opcode.And -> "and"
+    Opcode.Div -> "div"
+    Opcode.Mul -> "mul"
+    Opcode.Neg -> "neg"
+    Opcode.Or -> "or"
+    Opcode.Rem -> "rem"
+    Opcode.Sar -> "sar"
+    Opcode.Shl -> "shl"
+    Opcode.Shr -> "shr"
+    Opcode.Sub -> "sub"
+    Opcode.Udiv -> "udiv"
+    Opcode.Urem -> "urem"
+    Opcode.Xor -> "xor"
+    Opcode.Alloc16 -> "alloc16"
+    Opcode.Alloc4 -> "alloc4"
+    Opcode.Alloc8 -> "alloc8"
+    Opcode.Blit -> "blit"
+    Opcode.Loadd -> "loadd"
+    Opcode.Loadl -> "loadl"
+    Opcode.Loads -> "loads"
+    Opcode.Loadsb -> "loadsb"
+    Opcode.Loadsh -> "loadsh"
+    Opcode.Loadsw -> "loadsw"
+    Opcode.Loadub -> "loadub"
+    Opcode.Loaduh -> "loaduh"
+    Opcode.Loaduw -> "loaduw"
+    Opcode.Loadw -> "loadw"
+    Opcode.Storeb -> "storeb"
+    Opcode.Stored -> "stored"
+    Opcode.Storeh -> "storeh"
+    Opcode.Storel -> "storel"
+    Opcode.Stores -> "stores"
+    Opcode.Storew -> "storew"
+    Opcode.Ceqd -> "ceqd"
+    Opcode.Ceql -> "ceql"
+    Opcode.Ceqs -> "ceqs"
+    Opcode.Ceqw -> "ceqw"
+    Opcode.Cged -> "cged"
+    Opcode.Cges -> "cges"
+    Opcode.Cgtd -> "cgtd"
+    Opcode.Cgts -> "cgts"
+    Opcode.Cled -> "cled"
+    Opcode.Cles -> "cles"
+    Opcode.Cltd -> "cltd"
+    Opcode.Clts -> "clts"
+    Opcode.Cned -> "cned"
+    Opcode.Cnel -> "cnel"
+    Opcode.Cnes -> "cnes"
+    Opcode.Cnew -> "cnew"
+    Opcode.Cod -> "cod"
+    Opcode.Cos -> "cos"
+    Opcode.Csgel -> "csgel"
+    Opcode.Csgew -> "csgew"
+    Opcode.Csgtl -> "csgtl"
+    Opcode.Csgtw -> "csgtw"
+    Opcode.Cslel -> "cslel"
+    Opcode.Cslew -> "cslew"
+    Opcode.Csltl -> "csltl"
+    Opcode.Csltw -> "csltw"
+    Opcode.Cugel -> "cugel"
+    Opcode.Cugew -> "cugew"
+    Opcode.Cugtl -> "cugtl"
+    Opcode.Cugtw -> "cugtw"
+    Opcode.Culel -> "culel"
+    Opcode.Culew -> "culew"
+    Opcode.Cultl -> "cultl"
+    Opcode.Cultw -> "cultw"
+    Opcode.Cuod -> "cuod"
+    Opcode.Cuos -> "cuos"
+    Opcode.Dtosi -> "dtosi"
+    Opcode.Dtoui -> "dtoui"
+    Opcode.Exts -> "exts"
+    Opcode.Extsb -> "extsb"
+    Opcode.Extsh -> "extsh"
+    Opcode.Extsw -> "extsw"
+    Opcode.Extub -> "extub"
+    Opcode.Extuh -> "extuh"
+    Opcode.Extuw -> "extuw"
+    Opcode.Sltof -> "sltof"
+    Opcode.Ultof -> "ultof"
+    Opcode.Stosi -> "stosi"
+    Opcode.Stoui -> "stoui"
+    Opcode.Swtof -> "swtof"
+    Opcode.Uwtof -> "uwtof"
+    Opcode.Truncd -> "truncd"
+    Opcode.Cast -> "cast"
+    Opcode.Copy -> "copy"
+    Opcode.Vastart -> "vastart"
+    Opcode.Vaarg -> "vaarg"
+  }
+}

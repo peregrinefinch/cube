@@ -1,0 +1,5 @@
+/build/
+*.beam
+.DS_Store
+*.ez
+erl_crash.dump

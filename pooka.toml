@@ -1,0 +1,20 @@
+name = "cube"
+version = "1.0.0"
+description = "Build QBE intermediate language from Pooka"
+authors = ["Peregrine Finch"]
+repository = { type = "github", user = "peregrinefinch", repo = "cube" }
+links = [{ title = "Compiler", href = "https://github.com/pooka-lang/pooka" }]
+licences = ["Apache-2.0"]
+
+[dependencies]
+pooka_stdlib = ">= 0.5.0 and < 1.0.0"
+
+[[documentation.pages]]
+title = "QBE IL coverage"
+path = "coverage.html"
+source = "docs/coverage.md"
+
+[[documentation.pages]]
+title = "Generating a native program"
+path = "guide.html"
+source = "docs/guide.md"

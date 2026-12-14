@@ -1,0 +1,38 @@
+module main
+
+import cube.{Argument, Arguments, Block, Parameter, Parameters}
+import pooka/io
+
+main() {
+  let word = cube.abi(cube.Base.W)
+  let long = cube.abi(cube.Base.L)
+  let ap = cube.temporary("ap")
+  let format = cube.data("format", [], None, [
+    cube.data_items(cube.byte(), [cube.data_string("%d\n"), cube.data_constant(cube.integer(0))])
+  ])
+  let add_extra = cube.function("add_extra", [],
+    Parameters(None, [Parameter(word, "fixed")], True), Some(word),
+    [Block("entry", [
+      cube.assign("ap", cube.Base.L, cube.instruction(cube.Opcode.Alloc8, [cube.integer(32)])),
+      cube.effect(cube.instruction(cube.Opcode.Vastart, [ap])),
+      cube.assign("extra", cube.Base.W, cube.instruction(cube.Opcode.Vaarg, [ap])),
+      cube.assign("sum", cube.Base.W, cube.instruction(cube.Opcode.Add, [
+        cube.temporary("fixed"), cube.temporary("extra")
+      ]))
+    ], cube.return_value(cube.temporary("sum")))]
+  )
+  let entry = cube.function("main", [cube.exported()],
+    Parameters(None, [], False), Some(word),
+    [Block("entry", [
+      cube.assign("answer", cube.Base.W, cube.call(cube.global("add_extra"),
+        Arguments(None, [Argument(word, cube.integer(40))],
+          Some([Argument(word, cube.integer(2))]))
+      )),
+      cube.assign("printed", cube.Base.W, cube.call(cube.global("printf"),
+        Arguments(None, [Argument(long, cube.global("format"))],
+          Some([Argument(word, cube.temporary("answer"))]))
+      ))
+    ], cube.return_value(cube.integer(0)))]
+  )
+  io.println(cube.render([format, add_extra, entry]))
+}

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+
+module cube_test
+
+import cube.{Argument, Arguments, Block, Field, Incoming, Parameter, Parameters}
+
+test "variadic calls retain the marker with zero trailing arguments" {
+  let word = cube.abi(cube.Base.W)
+  let fixed = [Argument(word, cube.integer(7))]
+  assert cube.call(cube.global("f"), Arguments(None, fixed, None)).text == "call $f(w 7)"
+  assert cube.call(cube.global("f"), Arguments(None, fixed, Some([]))).text == "call $f(w 7, ...)"
+  assert cube.call(cube.global("f"), Arguments(
+    Some(cube.temporary("closure")),
+    fixed,
+    Some([Argument(word, cube.integer(8))])
+  )).text == "call $f(env %closure, w 7, ..., w 8)"
+}
+
+test "function parameters place the environment first and variadic marker last" {
+  let word = cube.abi(cube.Base.W)
+  let definition = cube.function(
+    "f",
+    [cube.exported()],
+    Parameters(Some("closure"), [Parameter(word, "x")], True),
+    Some(word),
+    [Block("entry", [], cube.return_value(cube.temporary("x")))]
+  )
+  assert definition.text == "export function w $f(env %closure, w %x, ...) {\n@entry\n  ret %x\n}"
+}
+
+test "aggregates, unions and opaque types preserve layout" {
+  assert cube.aggregate_type("array", Some(16), [Field(cube.byte(), Some(8))]).text == "type :array = align 16 { b 8 }"
+  assert cube.union_type("number", None, [
+    [Field(cube.abi(cube.Base.W), None)],
+    [Field(cube.abi(cube.Base.D), None)]
+  ]).text == "type :number = { { w } { d } }"
+  assert cube.opaque_type("padding", 8, 24).text == "type :padding = align 8 { 24 }"
+}
+
+test "data definitions support initializers, addresses and zero fill" {
+  assert cube.data("demo", [cube.exported()], Some(8), [
+    cube.data_items(cube.byte(), [cube.data_string("hello\n")]),
+    cube.data_items(cube.abi(cube.Base.L), [cube.data_address("target", 8)]),
+    cube.zeroes(4)
+  ]).text == "export data $demo = align 8 { b \"hello\\n\", l $target + 8, z 4 }"
+}
+
+test "SSA edges, branch targets and platform-specific symbols render in context" {
+  assert cube.phi(
+    [Incoming("left", cube.integer(1)), Incoming("right", cube.integer(2))]
+  ).text == "phi @left 1, @right 2"
+  assert cube.branch(cube.temporary("flag"), "left", "right").text == "jnz %flag, @left, @right"
+  assert cube.external_thread_local("slot").text == "extern thread $slot"
+  assert cube.section(".note", Some("a")).text == "section \".note\" \"a\""
+}
