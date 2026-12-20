@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//// Assemble QBE modules from data, aggregate types, and functions.
+//// Build QBE intermediate language from Pooka: functions made of blocks,
+//// data definitions and aggregate types, rendered as the text QBE reads.
+////
+//// Cube writes the IL and leaves the checking to QBE. Operand widths,
+//// SSA form and block structure are QBE's to verify, so a frontend that
+//// lowers its program badly hears about it from `qbe`, with the name of the
+//// definition at fault.
+////
+//// ```pooka
+//// module main
+////
+//// import cube.{Block, Parameters}
+//// import pooka/io
+////
+//// main() {
+////   let entry = Block("entry", [], cube.return_value(cube.integer(0)))
+////   let program = cube.function(
+////     "main",
+////     [cube.exported()],
+////     Parameters(None, [], False),
+////     Some(cube.abi(cube.Base.W)),
+////     [entry]
+////   )
+////   io.println(cube.render([program]))
+//// }
+//// ```
+////
 //// https://c9x.me/compile/doc/il.html
 module cube
 
@@ -8,16 +34,27 @@ import pooka/int
 import pooka/list
 import pooka/string
 
+/// An operand: a constant, a temporary or a global symbol. Build one with
+/// `integer`, `temporary`, `global` and the other value builders.
 class Value(text: String)
 
+/// An instruction before it is placed in a block. Give it a result with
+/// `assign`, or run it for its effect with `effect`.
 class Instruction(text: String)
 
+/// One line of a block: an assignment or an instruction run for its effect.
 class Statement(text: String)
 
+/// How a block ends: a return, a jump, a branch, a halt, or falling through
+/// to the next block.
 class Terminator(text: String)
 
+/// A top-level definition: a function, a data definition or a type. Pass a
+/// list of them to `render`.
 class Definition(text: String)
 
+/// The four base types QBE computes with: `W` for 32-bit words, `L` for
+/// 64-bit longs, `S` for single floats and `D` for double floats.
 enum Base {
   W
   L
@@ -25,28 +62,37 @@ enum Base {
   D
 }
 
+/// A type as it crosses a call or sits in memory. It can be a base type, a
+/// sub-word type or an aggregate.
 class Abi(text: String)
 
+/// Use a base type where an ABI type is expected.
 abi(base: Base) -> Abi {
   Abi(_base(base))
 }
 
+/// A byte that is sign-extended when it crosses a call.
 signed_byte() -> Abi {
   Abi("sb")
 }
 
+/// A byte that is zero-extended when it crosses a call.
 unsigned_byte() -> Abi {
   Abi("ub")
 }
 
+/// A 16-bit value that is sign-extended when it crosses a call.
 signed_halfword() -> Abi {
   Abi("sh")
 }
 
+/// A 16-bit value that is zero-extended when it crosses a call.
 unsigned_halfword() -> Abi {
   Abi("uh")
 }
 
+/// An aggregate type by name, written `:name`. Define it with
+/// `aggregate_type`, `union_type` or `opaque_type` before its first use.
 aggregate(name: String) -> Abi {
   Abi(":" + name)
 }
@@ -60,34 +106,44 @@ _base(base: Base) -> String {
   }
 }
 
+/// An integer constant. Negative numbers are written as they are.
 integer(value: Int) -> Value {
   Value(int.to_string(value))
 }
 
+/// A single-precision float constant, written `s_1.5`. Give the number
+/// as text so it keeps exactly the digits you chose.
 single(decimal: String) -> Value {
   Value("s_" + decimal)
 }
 
+/// A double-precision float constant, written `d_1.5`. Give the number
+/// as text so it keeps exactly the digits you chose.
 double(decimal: String) -> Value {
   Value("d_" + decimal)
 }
 
+/// A temporary of the current function, written `%name`.
 temporary(name: String) -> Value {
   Value("%" + name)
 }
 
+/// A global symbol, written `$name`: a function or a data definition.
 global(name: String) -> Value {
   Value("$" + name)
 }
 
+/// A thread-local symbol, written `thread $name`.
 thread_local(name: String) -> Value {
   Value("thread $" + name)
 }
 
+/// A symbol from another object file, written `extern $name`.
 external_global(name: String) -> Value {
   Value("extern $" + name)
 }
 
+/// A thread-local symbol from another object file.
 external_thread_local(name: String) -> Value {
   Value("extern thread $" + name)
 }
@@ -103,6 +159,8 @@ instruction(opcode: Opcode, operands: List(Value)) -> Instruction {
 /// QBE uses a separate environment argument and a marker before varargs.
 class Argument(abi: Abi, value: Value)
 
+/// The arguments of a call. The environment value comes first, and
+/// `variadic` holds the arguments after the `...` marker.
 class Arguments(
   environment: Option(Value),
   fixed: List(Argument),
@@ -133,14 +191,19 @@ call(target: Value, arguments: Arguments) -> Instruction {
   Instruction("call " + target.text + "(" + _arguments(arguments) + ")")
 }
 
+/// One edge into a phi: the label of a predecessor block, and the value
+/// the phi takes when control arrives from it.
 class Incoming(block: String, value: Value)
 
+/// Choose a value by the block control came from. List one `Incoming` per
+/// predecessor, and put the phi before the ordinary instructions of its block.
 phi(incoming: List(Incoming)) -> Instruction {
   Instruction("phi " + _comma(list.map(incoming, fn(edge) {
     "@" + edge.block + " " + edge.value.text
   })))
 }
 
+/// Store an instruction's result in the temporary `%name`, with a base type.
 assign(name: String, result: Base, value: Instruction) -> Statement {
   assign_abi(name, abi(result), value)
 }
@@ -150,18 +213,23 @@ assign_abi(name: String, result: Abi, value: Instruction) -> Statement {
   Statement("%" + name + " =" + result.text + " " + value.text)
 }
 
+/// Run an instruction for its effect, such as a store or a call whose
+/// result you don't need.
 effect(value: Instruction) -> Statement {
   Statement(value.text)
 }
 
+/// Return a value from the function.
 return_value(value: Value) -> Terminator {
   Terminator("ret " + value.text)
 }
 
+/// Return from a function that has no result.
 return_void() -> Terminator {
   Terminator("ret")
 }
 
+/// Stop the program. Use it where control should never arrive.
 halt() -> Terminator {
   Terminator("hlt")
 }
@@ -171,14 +239,17 @@ fallthrough() -> Terminator {
   Terminator("")
 }
 
+/// Jump to the block with this label.
 jump(label: String) -> Terminator {
   Terminator("jmp @" + label)
 }
 
+/// Jump to `yes` when `value` is not zero, and to `no` when it is.
 branch(value: Value, yes: String, no: String) -> Terminator {
   Terminator("jnz " + value.text + ", @" + yes + ", @" + no)
 }
 
+/// A basic block: a label, its statements, and how it ends.
 class Block(label: String, statements: List(Statement), terminator: Terminator)
 
 _block(block: Block) -> String {
@@ -197,16 +268,20 @@ _indent_terminator(terminator: Terminator) -> String {
   }
 }
 
+/// How a definition is seen from outside the module.
 class Linkage(text: String)
 
+/// Make a definition visible to the linker.
 exported() -> Linkage {
   Linkage("export")
 }
 
+/// Give a data definition one copy per thread.
 thread() -> Linkage {
   Linkage("thread")
 }
 
+/// Place a definition in a named section, with optional section flags.
 section(name: String, flags: Option(String)) -> Linkage {
   Linkage(_words(["section", _quoted(name), _option(flags, _quoted)]))
 }
@@ -260,12 +335,15 @@ function(
   )
 }
 
+/// A field of an aggregate type, repeated `count` times when given.
 class Field(type_name: Abi, count: Option(Int))
 
+/// A byte of storage, for data definitions and aggregate fields.
 byte() -> Abi {
   Abi("b")
 }
 
+/// A 16-bit halfword of storage, for data definitions and aggregate fields.
 halfword() -> Abi {
   Abi("h")
 }
@@ -276,10 +354,13 @@ _fields(fields: List(Field)) -> String {
   })) + " }"
 }
 
+/// Define an aggregate type from its fields, in order. Add the alignment
+/// when it differs from what the fields imply.
 aggregate_type(name: String, alignment: Option(Int), fields: List(Field)) -> Definition {
   _type_definition(name, alignment, _fields(fields))
 }
 
+/// Define a union type. Each member is its own list of fields.
 union_type(name: String, alignment: Option(Int), members: List(List(Field))) -> Definition {
   _type_definition(
     name,
@@ -288,6 +369,7 @@ union_type(name: String, alignment: Option(Int), members: List(List(Field))) -> 
   )
 }
 
+/// Define a type QBE knows only by size and alignment.
 opaque_type(name: String, alignment: Int, bytes: Int) -> Definition {
   _type_definition(name, Some(alignment), "{ " + int.to_string(bytes) + " }")
 }
@@ -296,32 +378,41 @@ _type_definition(name: String, alignment: Option(Int), body: String) -> Definiti
   Definition(_words(["type :" + name + " =", _alignment(alignment), body]))
 }
 
+/// One item inside a data field: a constant, a string or an address.
 class DataItem(text: String)
 
+/// One field of a data definition: items of a type, or a run of zero bytes.
 class DataField(text: String)
 
+/// A constant item, such as `integer(0)`.
 data_constant(value: Value) -> DataItem {
   DataItem(value.text)
 }
 
+/// A string item. Quotes, backslashes and control characters are escaped.
+/// Add `data_constant(integer(0))` after it for a C string.
 data_string(value: String) -> DataItem {
   DataItem(_quoted(value))
 }
 
+/// The address of a symbol plus a byte offset.
 data_address(name: String, offset: Int) -> DataItem {
   DataItem("$" + name + " + " + int.to_string(offset))
 }
 
+/// Items stored with one type, such as bytes for a string.
 data_items(type_name: Abi, items: List(DataItem)) -> DataField {
   DataField(_words([type_name.text, _words(list.map(items, fn(item) {
     item.text
   }))]))
 }
 
+/// A run of zero bytes.
 zeroes(bytes: Int) -> DataField {
   DataField("z " + int.to_string(bytes))
 }
 
+/// Define global data from its fields, in order.
 data(
   name: String,
   linkage: List(Linkage),

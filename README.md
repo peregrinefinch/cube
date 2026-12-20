@@ -4,7 +4,7 @@
 [![Hex Docs](https://img.shields.io/website?url=https%3A%2F%2Fcube.hexdocs.pm%2F&style=for-the-badge&label=hex&up_message=docs&up_color=FF891F&down_message=not%20found&down_color=lightgrey)](https://cube.hexdocs.pm/)
 [![Tests](https://img.shields.io/github/actions/workflow/status/peregrinefinch/cube/test.yml?branch=main&style=for-the-badge&label=tests)](https://github.com/peregrinefinch/cube/actions/workflows/test.yml)
 
-Build QBE intermediate language in Pooka. Cube follows the builder approach in [Glove](https://github.com/Willyboar/glove), with coverage tracked against the [QBE IL reference](https://c9x.me/compile/doc/il.html).
+Build [QBE intermediate language](https://c9x.me/compile/doc/il.html) in Pooka. Assemble functions, basic blocks, and data definitions, then pass the rendered IL to QBE.
 
 The [guide](docs/guide.md) builds and runs a native program with QBE. The [coverage guide](docs/coverage.md) describes the supported forms and what QBE checks.
 
