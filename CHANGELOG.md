@@ -1,5 +1,5 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 - 2026-12-20
 
-- Initial release. Build QBE functions, blocks, instructions, data, and aggregate types from Pooka.
+- Initial release.
